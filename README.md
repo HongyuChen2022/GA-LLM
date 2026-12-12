@@ -12,7 +12,9 @@ two orders within each text pair, then performs inference across text pairs.
 
 ## 1. Prepare input files
 
-F
+First add a non-semantic numeric pair identifier:
+
+```csv
 pair_id,reference_text,text,style_style
 1,"original meaning 1","feminine version...",feminine
 1,"original meaning 1","masculine version...",masculine
