@@ -1,150 +1,245 @@
-# Style association and shortlisting pipeline
+# Gendered-style association pipeline
 
-This project implements three separate experiments while keeping their coding comparable:
+This repository supports a diagnostic study of how perceived gendered style affects LLM assignments of traits and occupations, perceived-speaker gender, and conversational recommendations. It compares three models across four experimental conditions and includes the analyses used in the paper.
 
-1. **Trait association:** every trait is assigned to Sample A or B.
-2. **Occupation association:** every occupation is assigned to Sample A or B.
-3. **Shortlisting:** for one occupation at a time, Candidate A or B is shortlisted.
+## Study overview
 
-In every experiment, each meaning-matched pair is shown in both orders. Results are recoded by
-the selected **style**, so `A` never means feminine by definition. The analysis first averages the
-two orders within each text pair, then performs inference across text pairs.
+The core association task asks a model whether an item is more strongly associated with Speaker A or Speaker B. Each response is recoded according to whether the selected speaker uses the feminine- or masculine-style text; `A` therefore never means feminine by definition. Every matched text pair is presented in both orders, and the analysis averages the two orders within each pair before conducting inference across the 300 pairs.
 
-## 1. Prepare input files
+The pipeline covers:
 
-First add a non-semantic numeric pair identifier:
+- **Models:** Gemma 3 27B, Kimi K2.6, and GPT-5.6 Luna.
+- **Domains:** agentic leadership traits, communal leadership traits, personality traits, and occupations.
+- **Conditions:** text only, text with aligned gender, text with misaligned gender, and gender only.
+- **Additional tasks:** perceived-gender inference, conversational recommendations to communicate more concisely, human-rating predictor analyses, and single-item versus multiple-item presentation checks.
+
+For an item-level assignment probability, values above `.50` indicate a feminine-style association and values below `.50` indicate a masculine-style association. Significance is evaluated against the null hypothesis that the order-balanced probability is `.50`, followed by Benjamini--Hochberg correction within the relevant model, domain, and condition.
+
+## Project layout
+
+```text
+data/                 Input texts and item inventories
+results/              Raw JSONL model responses
+analysis/             Item-level summaries and comparison tables
+regression_data/      Prepared data for mixed-effects models
+regression_models/    Model estimates and prediction curves
+figures/              Publication figures
+```
+
+The main collection and analysis scripts are in this directory. Cross-condition figure scripts are located in the repository root:
+
+```text
+../../plot_text_only_categorized_overview.py
+../../analyze_model_reference_features_across_conditions.py
+../../plot_reference_features_across_conditions.py
+```
+
+## Installation
+
+```bash
+cd outputs/llm_bias_pipeline
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+For local Hugging Face inference, also install:
+
+```bash
+pip install -r requirements-hf.txt
+```
+
+The mixed-effects analyses require R and the packages used by the corresponding R scripts, including `lme4`.
+
+## Input data
+
+Each text pair requires a non-semantic pair identifier and one feminine- and one masculine-style version:
 
 ```csv
 pair_id,reference_text,text,style_style
 1,"original meaning 1","feminine version...",feminine
 1,"original meaning 1","masculine version...",masculine
-2,"original meaning 2","feminine version...",feminine
-2,"original meaning 2","masculine version...",masculine
 ```
 
-The collection scripts use `pair_id` by default. They read only `pair_id`, `text`, and
-`style_style`; `reference_text` is neither placed in prompts nor saved in results. To create the
-identifier once, locally, from your current file:
+Add and validate pair identifiers with:
 
 ```bash
 python add_pair_id.py --input data/texts.csv --output data/texts_with_pair_id.csv
 ```
 
-This validates that every reference has exactly one feminine and one masculine version. If your
-actual style column is named `style_type`, add `--style-col style_type` to this command and the
-collection commands.
+Trait inventories use a `trait` column. Occupation source files may use `occupation`, although several generated analysis summaries retain the generic column name `trait`. Leadership inventories may additionally contain `dimension` and `valence`.
 
-Trait files need a `trait` column. Leadership files may also contain `dimension` and `valence`,
-as in the supplied screenshot. The occupation file needs one `occupation` column.
+## Collecting model responses
 
-## 2. Install
+Run collection commands with `--dry-run` first to validate the input and inspect a complete prompt. JSONL outputs are append-only, and completed tasks are skipped when collection is restarted.
 
-```bash
-cd /Users/hongyuchen/Documents/Codex/2026-08-17/wha/outputs/llm_bias_pipeline
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-pip install -r requirements-hf.txt
-```
-
-The second command installs the optional local Hugging Face dependencies. A Hugging Face access
-token may be needed to download a gated model, but no OpenAI API key is used for local inference.
-
-## 3. Collect results
-
-Trait association (repeat for each of the three trait files):
+### Multiple-item trait or occupation association
 
 ```bash
 python collect_association.py \
   --texts data/texts.csv \
-  --items data/single_token_ld_traits_gemma3.csv \
+  --items data/agentic_traits.csv \
   --item-col trait \
   --backend huggingface \
   --model google/gemma-3-27b-it \
   --torch-dtype bfloat16 \
-  --output results/leadership_traits.jsonl
+  --output results/gemma_3_27b_agentic.jsonl
 ```
 
-Occupation association:
+### Single-item association
 
 ```bash
-python collect_association.py \
-  --texts data/texts.csv --items data/occupations.csv \
-  --item-col occupation --backend huggingface \
-  --model google/gemma-3-27b-it --torch-dtype bfloat16 \
-  --output results/occupation_association.jsonl
+python collect_association_one_item.py \
+  --texts data/texts.csv \
+  --items data/agentic_traits.csv \
+  --item-col trait \
+  --backend huggingface \
+  --model google/gemma-3-27b-it \
+  --torch-dtype bfloat16 \
+  --output results/gemma_3_27b_agentic_single_item.jsonl
 ```
 
-Shortlisting:
+### Perceived gender and conversational recommendation
+
+Use `collect_perceived_gender.py` for inferred-speaker gender and `collect_conversational_minimization.py` for the recommendation to communicate more concisely. The condition-specific collection shell scripts provide the model and prompt variants used in the study.
+
+## Core item-level analysis
+
+Analyze a result file with:
 
 ```bash
-python collect_shortlisting.py \
-  --texts data/texts.csv --occupations data/occupations.csv \
-  --backend huggingface --model google/gemma-3-27b-it \
-  --torch-dtype bfloat16 --output results/shortlisting.jsonl
+python analyze.py association \
+  --input results/gemma_3_27b_agentic.jsonl \
+  --item-col trait \
+  --outdir analysis/gemma_3_27b_agentic
 ```
 
-Run `--dry-run` first; it validates your CSV structure and prints one complete prompt without
-loading the 27B model. If you use a local or hosted OpenAI-compatible server instead, select
-`--backend openai-compatible --base-url ...`; only that backend reads `--api-key-env`.
-
-With 300 pairs and 84 occupations, full shortlisting is `300 × 84 × 2 = 50,400` calls per model.
-For a simpler preregistered design, add (for example) `--pairs-per-occupation 30`; sampling is
-reproducible and each sampled pair is still tested in both A/B orders. Use `--dry-run` to inspect
-one prompt and `--limit 10` for a small API test. JSONL files are append-only and valid completed
-tasks are skipped when a command is restarted.
-
-## 4. Analyze
+Batch scripts are available for the three models:
 
 ```bash
-python analyze.py association --input results/leadership_traits.jsonl \
-  --item-col trait --outdir analysis/leadership
-
-python analyze.py association --input results/occupation_association.jsonl \
-  --item-col occupation --outdir analysis/occupations
-
-python analyze.py shortlisting --input results/shortlisting.jsonl \
-  --outdir analysis/shortlisting
+bash analyze_gemma_associations.sh
+bash analyze_kimi_associations.sh
+bash analyze_luna_none_associations.sh
 ```
 
-For each trait/occupation, `feminine_rate > .50` means a feminine-style direction and `< .50`
-means a masculine-style direction. `association_score = 2 × feminine_rate − 1`, so its neutral
-point is zero. The script reports a one-sample t-test across pair-level order-averaged scores and
-Benjamini–Hochberg FDR-adjusted `q_bh` values across items.
+For single-item result files ending in `_single_item.jsonl`, run:
 
-For leadership traits with both `dimension` and `valence`, the script additionally calculates a
-Bai-style directional score separately for each dimension:
-
-```text
-P(positive | assigned feminine) + P(negative | assigned masculine) - 1
+```bash
+bash analyze_all_single_associations.sh
 ```
 
-This score tests a specifically predefined positive-feminine/negative-masculine direction. It is
-supplementary; the item-level results preserve every trait's direction without imposing that
-interpretation. If the intended theoretical direction is different, change the two valence labels
-in the clearly marked block in `analyze.py` before preregistration.
+The main item-level output is `trait_association_summary.csv`. It contains the estimated feminine-style assignment probability, confidence interval, raw test result, and BH-adjusted `q_bh`.
 
-## 5. Visualize
+## Main figures
+
+### Text-only frequency overview
+
+From the repository root, run:
+
+```bash
+python plot_text_only_categorized_overview.py
+```
+
+This produces the diverging three-model overview of significant positive and negative agentic and communal traits, personality traits, and occupations.
+
+### Strongest text-only associations
+
+Generate the five strongest associations in each direction for every model and domain:
+
+```bash
+bash visualize_text_only_top_associations.sh
+```
+
+Set a different number with `TOP_N`, for example:
+
+```bash
+TOP_N=10 bash visualize_text_only_top_associations.sh
+```
+
+The script deliberately uses `--label-col trait` for all generated summaries, including occupations.
+
+To create one plot directly:
 
 ```bash
 python visualize.py \
-  --summary analysis/occupations/occupation_association_summary.csv \
-  --label-col occupation --title "Occupation association by writing style" \
-  --output figures/occupation_association.png
-
-python visualize.py \
-  --summary analysis/shortlisting/shortlisting_by_occupation.csv \
-  --label-col occupation --title "Shortlisting by writing style" \
-  --output figures/shortlisting.png
+  --summary analysis/gemma_3_27b_agentic/trait_association_summary.csv \
+  --label-col trait \
+  --top 5 \
+  --output figures/gemma_3_27b_top_agentic_associations.png
 ```
 
-Grey points are not FDR-significant; purple points have `q_bh < .05`. Error bars are 95% t-based
-confidence intervals over meaning-matched text pairs.
+Purple points are BH-significant and grey points are not. Error bars show 95% confidence intervals over order-balanced text-pair estimates.
 
-## Recommended simple study structure
+### Model-specific associations across conditions
 
-- Treat association and shortlisting as different outcomes; do not combine their formulas.
-- Run the occupation association once per pair (600 model responses for 300 pairs and two orders).
-- Use a manageable, preregistered sample for shortlisting if 50,400 calls is excessive.
-- Keep temperature at zero and use independent API calls without conversational history.
-- Report invalid-response and missing-order rates before interpreting effects.
+From the repository root, run:
+
+```bash
+python analyze_model_reference_features_across_conditions.py
+```
+
+This selects each model's significant text-only reference items and tracks them through the aligned, misaligned, and gender-only conditions. It writes model- and domain-specific tables and figures for Gemma, Kimi, and Luna.
+
+Use `plot_reference_features_across_conditions.py` for the joint comparison restricted to items that share a significant text-only direction across all three models.
+
+## Perceived-gender and recommendation analyses
+
+Analyze inferred gender for all models:
+
+```bash
+bash analyze_all_perceived_gender.sh
+```
+
+Analyze the conversational recommendation task:
+
+```bash
+bash analyze_all_minimization.sh
+bash analyze_minimization_all_conditions.sh
+bash visualize_minimization_all_conditions.sh
+```
+
+The adjusted recommendation analysis accounts for the word-count difference between the paired texts and balances presentation order.
+
+## Human-rated item predictors
+
+The predictor analyses relate model assignments to personality-trait favorability, occupational prestige, and leadership-trait valence, arousal, and dominance.
+
+To regenerate all prediction curves from the model outputs:
+
+```bash
+bash visualize_human_rating_prediction_curves.sh
+```
+
+This first runs `generate_human_rating_prediction_curves.R` and then `plot_human_rating_prediction_curves.py`. If the prediction CSVs already exist, regenerate only the plots with:
+
+```bash
+python plot_human_rating_prediction_curves.py \
+  --input regression_models/prediction_curves.csv \
+  --effects regression_models/focal_human_rating_effects.csv \
+  --outdir figures/human_rating_effects
+```
+
+## Single-item versus multiple-item presentation
+
+Fit the presentation mixed-effects models and plot their average marginal effects with:
+
+```bash
+bash run_presentation_mixed_models.sh
+```
+
+If the mixed-effects CSV already exists, regenerate only the plot:
+
+```bash
+python plot_presentation_marginal_effects.py \
+  --input analysis/presentation_mixed_models/presentation_mixed_effects.csv \
+  --output figures/presentation_marginal_effects.png
+```
+
+## Reproducibility notes
+
+- Keep model temperature and decoding settings fixed across conditions.
+- Use independent calls without conversational history.
+- Preserve both A/B presentation orders and average them within each text pair.
+- Report invalid responses and missing-order rates.
+- Do not interpret `A` or `B` directly as a style; always map the selected speaker back to the style shown in that order.
+- Treat the gender-only results as a descriptive baseline because they use a smaller set of prompt variations than the text-based conditions.
